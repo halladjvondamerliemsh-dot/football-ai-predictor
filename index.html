@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Football AI Predictor – Smart Analysis</title>
+<meta name="claude:search" content="Outil d’analyse de matchs de football : probabilités de Poisson pour les mi-temps (1 > 2, 2 > 1, égalité), BTTS, plus/moins de buts, 1X2 et double chance. Top 10 filtrable, historique de pronostics verrouillés, Brier score et calibration. Données importées depuis un fichier JSON produit par un collecteur API-Football, ou saisies à la main.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f5f7fa;--card:#fff;--tx:#14202e;--mu:#617085;--ac:#0b8f5a;--bd:#dde3ea;--ok:#0b8f5a;--ko:#c93a3a;--wa:#c98a0b}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1620;--card:#18222f;--tx:#e8eef5;--mu:#8da0b5;--ac:#2fd08a;--bd:#2a3748;--ok:#2fd08a;--ko:#ff6b6b;--wa:#f0b43c}}
+:root[data-theme="dark"]{--bg:#0f1620;--card:#18222f;--tx:#e8eef5;--mu:#8da0b5;--ac:#2fd08a;--bd:#2a3748;--ok:#2fd08a;--ko:#ff6b6b;--wa:#f0b43c}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{padding:14px 14px 4px}h1{font-size:17px;margin:0;letter-spacing:.3px}h1 span{color:var(--ac)}
+nav{display:flex;gap:6px;overflow-x:auto;padding:8px 14px;position:sticky;top:env(safe-area-inset-top,0px);background:var(--bg);z-index:5}
+nav button{white-space:nowrap}main{padding:6px 14px 40px;max-width:1000px;margin:auto}
+button,select,input,textarea{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:7px 10px}
+button{cursor:pointer}button.on,button.pri{background:var(--ac);color:#fff;border-color:var(--ac)}button:disabled{opacity:.45;cursor:default}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin:10px 0}
+.warn{border-left:4px solid var(--wa)}.mu{color:var(--mu);font-size:13px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}.kpi b{display:block;font-size:24px}
+.sc{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:560px}th,td{padding:7px 6px;border-bottom:1px solid var(--bd);text-align:left;font-size:13.5px}
+.bar{height:9px;background:var(--bd);border-radius:5px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ac)}
+.tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;font-weight:600;color:#fff}
+.c4{background:#0b8f5a}.c3{background:#3b8fd6}.c2{background:#c98a0b}.c1{background:#7a8797}
+.f{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}.f label{font-size:12px;color:var(--mu);display:block}.f input{width:100%}
+.ok{color:var(--ok)}.ko{color:var(--ko)}h2{font-size:16px;margin:14px 0 4px}
+</style></head><body>
+<header><h1>FOOTBALL AI PREDICTOR <span>– SMART ANALYSIS</span></h1></header>
+<nav id="nav"></nav><main id="app"></main>
+<script>
+const MK=[["1>2","1 > 2"],["2>1","2 > 1"],["=","Égalité mi-temps"],["BY","BTTS Oui"],["BN","BTTS Non"],["O15","+1,5 but"],["O25","+2,5 buts"],["U25","-2,5 buts"],["1","Victoire domicile"],["X","Match nul"],["2","Victoire extérieur"],["1X","Double chance 1X"],["X2","Double chance X2"]];
+const MN=Object.fromEntries(MK);
+const FL=[["n","Matchs analysés (5-10)"],["hs1","Dom. marque MT1"],["hs2","Dom. marque MT2"],["hc1","Dom. encaisse MT1"],["hc2","Dom. encaisse MT2"],["as1","Ext. marque MT1"],["as2","Ext. marque MT2"],["ac1","Ext. encaisse MT1"],["ac2","Ext. encaisse MT2"],["bh","% BTTS dom. (opt.)"],["ba","% BTTS ext. (opt.)"]];
+const NA="Donnée indisponible";
+let S={matches:[],preds:[]},view="dash",sel=null,flt={date:"",lg:"",mk:"",cf:""},mem=false;
+try{S=JSON.parse(localStorage.getItem("fap")||"")||S}catch(e){mem=true}
+const save=()=>{try{localStorage.setItem("fap",JSON.stringify(S))}catch(e){mem=true}};
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const pc=x=>Math.round(x*100);
+function pois(l,N=12){const a=[Math.exp(-l)];for(let k=1;k<=N;k++)a.push(a[k-1]*l/k);return a}
+function calc(m){const d=m.api?derive(m):(m.d||{});if(d.err)return{err:d.err};const need=["hs1","hs2","hc1","hc2","as1","as2","ac1","ac2"];
+ for(const k of need)if(d[k]===""||d[k]==null||isNaN(+d[k]))return{err:NA+" ("+k+")"};
+ if(!(+d.n>=5))return{err:"Échantillon insuffisant (< 5 matchs)"};
+ const v=k=>+d[k],lh1=(v("hs1")+v("ac1"))/2,la1=(v("as1")+v("hc1"))/2,lh2=(v("hs2")+v("ac2"))/2,la2=(v("as2")+v("hc2"))/2;
+ const L1=lh1+la1,L2=lh2+la2,P1=pois(L1),P2=pois(L2);let a=0,b=0;
+ for(let i=0;i<P1.length;i++)for(let j=0;j<P2.length;j++){const p=P1[i]*P2[j];if(i>j)a+=p;else if(j>i)b+=p}
+ const eq=Math.max(0,1-a-b),H=pois(lh1+lh2),A=pois(la1+la2);let w1=0,wx=0,w2=0,o15=0,o25=0;
+ for(let i=0;i<H.length;i++)for(let j=0;j<A.length;j++){const p=H[i]*A[j];if(i>j)w1+=p;else if(i==j)wx+=p;else w2+=p;if(i+j>=2)o15+=p;if(i+j>=3)o25+=p}
+ const t=w1+wx+w2;w1/=t;wx/=t;w2/=t;
+ let by=(1-H[0])*(1-A[0]),src="Poisson";
+ if(d.bh!==""&&d.ba!==""&&d.bh!=null&&d.ba!=null){by=.5*by+.5*(+d.bh+ +d.ba)/200;src="Poisson 50 % + historique 50 %"}
+ const pr={"1>2":a,"2>1":b,"=":eq,BY:by,BN:1-by,O15:o15,O25:o25,U25:1-o25,"1":w1,X:wx,"2":w2,"1X":w1+wx,X2:wx+w2};
+ return{pr,lh1,la1,lh2,la2,L1,L2,src}}
+function pick(pr,mk){let best=null;for(const[k]of MK){if(mk&&k!=mk)continue;if(!best||pr[k]>pr[best])best=k}return best}
+const lvl=p=>p>=.8?["c4","Très élevée"]:p>=.7?["c3","Élevée"]:p>=.6?["c2","Moyenne"]:["c1","Non prioritaire"];
+const lbl=m=>m.home+" – "+m.away;
+function win(k,r){const t1=r.h1+r.a1,t2=r.h2+r.a2,H=r.h1+r.h2,A=r.a1+r.a2,T=H+A;
+ return{"1>2":t1>t2,"2>1":t2>t1,"=":t1==t2,BY:H>0&&A>0,BN:!(H>0&&A>0),O15:T>=2,O25:T>=3,U25:T<3,"1":H>A,X:H==A,"2":A>H,"1X":H>=A,X2:A>=H}[k]}
+function nav(){const P=[["dash","Tableau de bord"],["day","Matchs du jour"],["det","Analyse"],["top","Top 10"],["hist","Historique"],["stat","Statistiques"]];
+ document.getElementById("nav").innerHTML=P.map(([k,n])=>`<button class="${view==k?"on":""}" onclick="go('${k}')">${n}</button>`).join("")}
+function go(v,id){view=v;if(id)sel=id;render()}
+function render(){nav();const f={dash,day,det,top,hist,stat}[view];document.getElementById("app").innerHTML=f()+(mem?'<p class="mu">Stockage navigateur indisponible : les données seront perdues à la fermeture.</p>':"")}
+function derive(m){const P=S.pool;if(!P)return{err:"Données insuffisantes : moyenne de référence indisponible"};
+ const ok=t=>(t.last||[]).filter(x=>[x.gf1,x.ga1,x.gf2,x.ga2].every(v=>typeof v=="number")),h=ok(m.h),a=ok(m.a),n=Math.min(h.length,a.length);
+ if(n<5)return{err:"Données insuffisantes : "+h.length+" (dom.) / "+a.length+" (ext.) matchs avec score par mi-temps, 5 minimum"};
+ const e=(L,v,f,p)=>{let s=0,t=0;L.forEach((x,i)=>{const k=Math.pow(.88,i)*(x.v==v?1.5:1);s+=k*f(x);t+=k});return(s+2*p)/(t+2)};
+ const b=x=>x.gf1+x.gf2>0&&x.ga1+x.ga2>0?1:0;
+ return{n,hs1:e(h,"H",x=>x.gf1,P.g1),hs2:e(h,"H",x=>x.gf2,P.g2),hc1:e(h,"H",x=>x.ga1,P.g1),hc2:e(h,"H",x=>x.ga2,P.g2),as1:e(a,"A",x=>x.gf1,P.g1),as2:e(a,"A",x=>x.gf2,P.g2),ac1:e(a,"A",x=>x.ga1,P.g1),ac2:e(a,"A",x=>x.ga2,P.g2),bh:100*e(h,"H",b,P.b),ba:100*e(a,"A",b,P.b)}}
+function fresh(){const g=S.meta&&Date.parse(S.meta.generated);if(!g)return'<div class="card warn"><b>Aucune donnée API importée.</b><div class="mu">Le Top 10 ne contient que des matchs réels issus du collecteur.</div></div>';
+ const h=(Date.now()-g)/36e5;return h>36?`<div class="card warn"><b>Données périmées</b> (${Math.round(h)} h). Vérifiez le collecteur.</div>`:`<div class="mu">Données API du ${esc(S.meta.generated)} · ${S.meta.count} matchs${S.meta.skipped&&S.meta.skipped.length?" · "+S.meta.skipped.length+" élément(s) ignoré(s)":""}</div>`}
+function srcCard(){return`<div class="card"><h2 style="margin-top:0">Données API</h2>${fresh()}<div class="row" style="margin-top:8px"><button class="pri" onclick="loadRemote()">Actualiser (data/today.json)</button><label class="mu">ou importer : <input type="file" accept=".json" onchange="impFile(this.files[0])"></label></div><div id="msg" class="mu"></div>${S.meta&&S.meta.skipped&&S.meta.skipped.length?`<div class="mu">Ignorés : ${S.meta.skipped.map(s=>esc(s.league+" ("+s.reason+")")).join(", ")}</div>`:""}</div>`}
+async function loadRemote(auto){try{const r=await fetch("data/today.json",{cache:"no-store"});if(!r.ok)throw 0;imp(await r.json(),auto)}catch(e){if(!auto)msg("data/today.json introuvable ici. Sur cette page publiée, utilisez l’import manuel ; hébergée avec le collecteur, la mise à jour est automatique.")}}
+function impFile(f){if(!f)return;f.text().then(t=>{try{imp(JSON.parse(t))}catch(e){msg("Fichier invalide : "+e.message)}})}
+function msg(t){const e=document.getElementById("msg");if(e)e.textContent=t}
+function imp(j,auto){if(!j||!Array.isArray(j.matches)||!j.generated)throw new Error("format inattendu");
+ const all=[];j.matches.forEach(m=>[m.h,m.a].forEach(t=>(t.last||[]).forEach(x=>{if([x.gf1,x.ga1,x.gf2,x.ga2].every(v=>typeof v=="number"))all.push(x)})));
+ const av=f=>all.reduce((s,x)=>s+f(x),0)/all.length;
+ S.pool=all.length>=20?{g1:av(x=>x.gf1),g2:av(x=>x.gf2),b:av(x=>x.gf1+x.gf2>0&&x.ga1+x.ga2>0?1:0)}:null;
+ S.matches=S.matches.filter(m=>!m.api);
+ j.matches.forEach(m=>{const k=new Date(m.kickoff),v=isNaN(k);S.matches.push({id:"f"+m.fid,api:true,fid:m.fid,home:m.h.name,away:m.a.name,league:m.league,date:v?"":k.toISOString().slice(0,10),time:v?"":k.toTimeString().slice(0,5),abs:"",h:m.h,a:m.a})});
+ (j.results||[]).forEach(r=>{const p=S.preds.find(x=>x.mid=="f"+r.fid&&!x.result);if(p&&[r.h1,r.a1,r.h2,r.a2].every(v=>typeof v=="number"))p.result={h1:r.h1,a1:r.a1,h2:r.h2,a2:r.a2}});
+ S.meta={source:j.source,generated:j.generated,count:j.matches.length,skipped:j.skipped||[]};save();render();if(!auto)msg("Import OK : "+j.matches.length+" matchs.")}
+setTimeout(()=>loadRemote(true),0);
+function bar(l,p){return`<div style="margin:6px 0"><div class="row" style="justify-content:space-between"><span>${l}</span><b>${pc(p)} %</b></div><div class="bar"><i style="width:${pc(p)}%"></i></div></div>`}
+function rows(){return S.matches.map(m=>({m,c:calc(m)}))}
+function ranked(mk){return rows().filter(x=>!x.c.err).map(x=>{const k=pick(x.c.pr,mk);return{...x,k,p:x.c.pr[k]}}).sort((a,b)=>b.p-a.p)}
+function dash(){const r=ranked(""),res=S.preds.filter(p=>p.result),w=res.filter(p=>win(p.pick,p.result)).length;
+ return`<div class="card warn"><b>${S.meta?"Source : "+esc(S.meta.source):"Aucune donnée API importée."}</b><div class="mu">La clé API reste côté serveur : cette page lit data/today.json produit par le collecteur, ou un import manuel. Rien n’est inventé : toute donnée absente affiche « ${NA} » et exclut le match.</div></div>
+ <div class="grid"><div class="card kpi"><span class="mu">Matchs saisis</span><b>${S.matches.length}</b></div><div class="card kpi"><span class="mu">Analysables</span><b>${r.length}</b></div><div class="card kpi"><span class="mu">Pronostics verrouillés</span><b>${S.preds.length}</b></div><div class="card kpi"><span class="mu">Réussite réelle</span><b>${res.length?pc(w/res.length)+" %":"–"}</b></div></div>
+ <h2>Meilleures opportunités</h2>${r.slice(0,3).map(x=>`<div class="card"><b>${esc(lbl(x.m))}</b> <span class="mu">${esc(x.m.league)}</span><div>${MN[x.k]} : <b>${pc(x.p)} %</b> <span class="tag ${lvl(x.p)[0]}">${lvl(x.p)[1]}</span></div></div>`).join("")||'<p class="mu">Ajoutez des matchs avec leurs statistiques.</p>'}`}
+function day(){const F=FL.map(([k,n])=>`<div><label>${n}</label><input id="f_${k}" type="number" step="0.01" inputmode="decimal"></div>`).join("");
+ return`${srcCard()}<div class="card"><h2 style="margin-top:0">Ajouter un match</h2><div class="f"><div><label>Domicile</label><input id="f_home"></div><div><label>Extérieur</label><input id="f_away"></div><div><label>Championnat</label><input id="f_lg"></div><div><label>Date</label><input id="f_date" type="date"></div><div><label>Heure</label><input id="f_time" type="time"></div></div>
+ <p class="mu">Moyennes de buts par match et par mi-temps : domicile = à domicile, extérieur = à l’extérieur (5 à 10 derniers matchs).</p><div class="f">${F}</div>
+ <div style="margin-top:8px"><label class="mu">Absences importantes (texte libre)</label><input id="f_abs" style="width:100%"></div>
+ <div class="row" style="margin-top:10px"><button class="pri" onclick="addM()">Ajouter</button><button onclick="demo()">Exemple fictif (test)</button></div></div>
+ <h2>Matchs saisis</h2>${S.matches.map(m=>{const c=calc(m);return`<div class="card"><div class="row" style="justify-content:space-between"><div><b>${esc(lbl(m))}</b>${m.demo?' <span class="tag c1">FICTIF</span>':""}${m.api?' <span class="tag c4">API</span>':""}<div class="mu">${esc(m.league||NA)} · ${esc(m.date||NA)} ${esc(m.time||"")}</div>${c.err?`<div class="ko">${esc(c.err)}</div>`:""}</div><div class="row"><button onclick="go('det','${m.id}')" ${c.err?"disabled":""}>Analyse</button><button onclick="delM('${m.id}')">Suppr.</button></div></div></div>`}).join("")||'<p class="mu">Aucun match.</p>'}`}
+function addM(){const g=k=>document.getElementById("f_"+k).value.trim();if(!g("home")||!g("away"))return alert("Équipes requises");
+ const d={};FL.forEach(([k])=>d[k]=g(k));S.matches.push({id:"m"+Date.now(),home:g("home"),away:g("away"),league:g("lg"),date:g("date"),time:g("time"),abs:g("abs"),d});save();render()}
+function demo(){const t=new Date().toISOString().slice(0,10);S.matches.push({id:"m"+Date.now(),demo:true,home:"Équipe A",away:"Équipe B",league:"Test",date:t,time:"20:00",abs:"",d:{n:8,hs1:.8,hs2:1.1,hc1:.5,hc2:.7,as1:.6,as2:.9,ac1:.7,ac2:.9,bh:62,ba:58}});save();render()}
+function delM(id){if(confirm("Supprimer ce match ?")){S.matches=S.matches.filter(m=>m.id!=id);save();render()}}
+function det(){const m=S.matches.find(x=>x.id==sel)||S.matches.find(x=>!calc(x).err);if(!m)return'<p class="mu">Aucun match analysable.</p>';sel=m.id;const c=calc(m);
+ const opts=S.matches.map(x=>`<option value="${x.id}" ${x.id==sel?"selected":""}>${esc(lbl(x))}</option>`).join("");if(c.err)return`<select onchange="go('det',this.value)">${opts}</select><p class="ko">${esc(c.err)}</p>`;
+ return`<select onchange="go('det',this.value)">${opts}</select><div class="card"><h2 style="margin-top:0">${esc(lbl(m))}</h2><div class="mu">${esc(m.league||NA)} · ${esc(m.date||NA)} ${esc(m.time||"")} · ${m.demo?"données fictives":m.api?"données API, fixture #"+m.fid+" ("+m.h.last.length+" / "+m.a.last.length+" derniers matchs)":"données saisies"}</div>
+ <p>Buts attendus : MT1 <b>${c.L1.toFixed(2)}</b> (${c.lh1.toFixed(2)} – ${c.la1.toFixed(2)}) · MT2 <b>${c.L2.toFixed(2)}</b> (${c.lh2.toFixed(2)} – ${c.la2.toFixed(2)})</p>
+ <p class="mu">Absences : ${esc(m.abs||NA)} · Confrontations directes : ${NA} · BTTS : ${c.src}</p></div>
+ <div class="card">${MK.map(([k,n])=>bar(n,c.pr[k])).join("")}</div>
+ <button class="pri" onclick="lock('${m.id}')" ${m.demo?"disabled":""}>Verrouiller le pronostic</button> <span class="mu">${m.demo?"Impossible pour un exemple fictif.":"Meilleur choix : "+MN[pick(c.pr,"")]}</span>`}
+function lock(id,k){const m=S.matches.find(x=>x.id==id),c=calc(m);k=k||pick(c.pr,"");
+ if(S.preds.some(p=>p.mid==id&&p.pick==k))return alert("Déjà verrouillé.");
+ S.preds.push({id:"p"+Date.now(),mid:id,label:lbl(m),league:m.league,date:m.date,ts:Date.now(),probs:c.pr,pick:k,p:c.pr[k],result:null});save();alert("Pronostic verrouillé : il ne pourra plus être modifié.");render()}
+function top(){const ds=[...new Set(S.matches.map(m=>m.date).filter(Boolean))],lg=[...new Set(S.matches.map(m=>m.league).filter(Boolean))];
+ const sl=(k,a,ph)=>`<select onchange="flt.${k}=this.value;render()"><option value="">${ph}</option>${a.map(([v,n])=>`<option value="${esc(v)}" ${flt[k]==v?"selected":""}>${esc(n)}</option>`).join("")}</select>`;
+ let r=ranked(flt.mk).filter(x=>x.m.api);r=r.filter(x=>(!flt.date||x.m.date==flt.date)&&(!flt.lg||x.m.league==flt.lg)&&(!flt.cf||lvl(x.p)[0]==flt.cf));
+ const good=r.filter(x=>x.p>=.6).slice(0,10),rest=rows().filter(x=>x.m.api&&x.c.err),low=r.filter(x=>x.p<.6);
+ return`${fresh()}<div class="row">${sl("date",ds.map(d=>[d,d]),"Date")}${sl("lg",lg.map(d=>[d,d]),"Championnat")}${sl("mk",MK,"Marché")}${sl("cf",[["c4","Très élevée"],["c3","Élevée"],["c2","Moyenne"]],"Confiance")}</div>
+ <div class="card sc"><table><tr><th>N°</th><th>Match</th><th>1 > 2</th><th>2 > 1</th><th>BTTS OUI</th><th>Meilleur choix</th><th>Prob.</th><th></th></tr>
+ ${good.map((x,i)=>`<tr><td>${i+1}</td><td>${esc(lbl(x.m))}<div class="mu">${esc(x.m.league||"")} · ${esc(x.m.time||"")} · fixture #${x.m.fid}</div></td><td>${pc(x.c.pr["1>2"])} %</td><td>${pc(x.c.pr["2>1"])} %</td><td>${pc(x.c.pr.BY)} %</td><td>${MN[x.k]}</td><td><span class="tag ${lvl(x.p)[0]}">${pc(x.p)} %</span></td><td><button onclick="lock('${x.m.id}','${x.k}')" ${x.m.demo?"disabled":""}>Verrouiller</button></td></tr>`).join("")||'<tr><td colspan="8" class="mu">Aucun match réel à 60 % ou plus. Importez les données du jour (page Matchs du jour) : les saisies manuelles et exemples fictifs ne figurent jamais dans le Top 10.</td></tr>'}</table></div>
+ <p class="mu">${good.length} sélection(s) sur 10 minimum souhaitées : aucun match n’est ajouté pour compléter le quota.</p>
+ ${low.length?`<div class="card"><b>Écartés (&lt; 60 %)</b>${low.map(x=>`<div class="mu">${esc(lbl(x.m))} – meilleur : ${MN[x.k]} ${pc(x.p)} %</div>`).join("")}</div>`:""}
+ ${rest.length?`<div class="card"><b>Écartés (données insuffisantes)</b>${rest.map(x=>`<div class="mu">${esc(lbl(x.m))} – ${esc(x.c.err)}</div>`).join("")}</div>`:""}`}
+function setRes(id){const g=k=>document.getElementById(k+id).value;const r={h1:+g("h1"),a1:+g("a1"),h2:+g("h2"),a2:+g("a2")};
+ if(Object.values(r).some(v=>g==null||isNaN(v)||v<0)||["h1","a1","h2","a2"].some(k=>document.getElementById(k+id).value===""))return alert("Saisissez les 4 scores (buts par mi-temps)");
+ const p=S.preds.find(x=>x.id==id);if(p.result)return;p.result=r;save();render()}
+function hist(){return`<p class="mu">Les pronostics sont verrouillés : seul le résultat peut être ajouté, une seule fois.</p>`+[...S.preds].reverse().map(p=>{const r=p.result,w=r&&win(p.pick,r);
+ return`<div class="card"><div class="row" style="justify-content:space-between"><div><b>${esc(p.label)}</b><div class="mu">${esc(p.date||"")} · ${MN[p.pick]} ${pc(p.p)} %</div></div>${r?`<b class="${w?"ok":"ko"}">${w?"GAGNÉ":"PERDU"}</b>`:'<span class="mu">En attente</span>'}</div>
+ ${r?`<div class="mu">MT1 ${r.h1}-${r.a1} · MT2 ${r.h2}-${r.a2}</div>`:`<div class="f" style="margin-top:6px">${["h1","a1","h2","a2"].map((k,i)=>`<div><label>${["Dom. MT1","Ext. MT1","Dom. MT2","Ext. MT2"][i]}</label><input id="${k}${p.id}" type="number" min="0"></div>`).join("")}</div><button style="margin-top:6px" onclick="setRes('${p.id}')">Enregistrer le résultat</button>`}</div>`}).join("")||'<p class="mu">Aucun pronostic verrouillé.</p>'}
+function stat(){const R=S.preds.filter(p=>p.result),now=Date.now(),perf=(a)=>a.length?pc(a.filter(p=>win(p.pick,p.result)).length/a.length)+" % ("+a.length+")":"–";
+ const d=n=>R.filter(p=>now-p.ts<=n*864e5);
+ const bs=a=>a.length?(a.reduce((s,p)=>s+(win(p.pick,p.result)?1-p.p:p.p)**2,0)/a.length).toFixed(3):"–";
+ const per=MK.map(([k,n])=>{const a=R.filter(p=>p.pick==k);return`<tr><td>${n}</td><td>${a.length}</td><td>${perf(a)}</td><td>${bs(a)}</td></tr>`}).join("");
+ const bk=[[.6,.7],[.7,.8],[.8,1.01]].map(([a,b])=>{const x=R.filter(p=>p.p>=a&&p.p<b);const e=x.length?pc(x.reduce((s,p)=>s+p.p,0)/x.length):null;return`<tr><td>${pc(a)}–${Math.min(100,pc(b))} %</td><td>${x.length}</td><td>${e==null?"–":e+" %"}</td><td>${perf(x)}</td></tr>`}).join("");
+ return`<div class="grid"><div class="card kpi"><span class="mu">Total</span><b>${S.preds.length}</b></div><div class="card kpi"><span class="mu">Gagnés</span><b class="ok">${R.filter(p=>win(p.pick,p.result)).length}</b></div><div class="card kpi"><span class="mu">Perdus</span><b class="ko">${R.filter(p=>!win(p.pick,p.result)).length}</b></div><div class="card kpi"><span class="mu">Taux réel</span><b>${perf(R).split(" ")[0]}</b></div></div>
+ <div class="card"><b>Période</b><div>7 derniers jours : ${perf(d(7))}</div><div>30 derniers jours : ${perf(d(30))}</div><div>Brier score global : <b>${bs(R)}</b> <span class="mu">(0 = parfait, 0,25 = hasard à 50 %)</span></div></div>
+ <div class="card sc"><b>Par marché</b><table><tr><th>Marché</th><th>N</th><th>Réussite</th><th>Brier</th></tr>${per}</table></div>
+ <div class="card sc"><b>Calibration</b><table><tr><th>Proba annoncée</th><th>N</th><th>Moyenne annoncée</th><th>Réussite réelle</th></tr>${bk}</table><p class="mu">Une bonne calibration : réussite réelle proche de la moyenne annoncée. Il faut des dizaines de pronostics par marché avant de conclure.</p></div>`}
+render();
+</script></body></html>
